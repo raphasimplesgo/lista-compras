@@ -1,6 +1,6 @@
 // Service worker: guarda a "casca" do app para funcionar offline.
 // Ao alterar qualquer arquivo do app, incremente VERSAO.
-const VERSAO = 'lista-v3';
+const VERSAO = 'lista-v4';
 const ARQUIVOS = [
   './',
   './index.html',

@@ -57,10 +57,10 @@ function folha(opcoes) {
   document.body.append(fundo);
 }
 
-function topo(titulo, { voltar, menu, busca } = {}) {
+function topo(titulo, { voltar, menu, busca, sub } = {}) {
   return h('div', { class: 'topo' },
     voltar ? h('button', { class: 'btn-icone', 'aria-label': 'Voltar', onclick: () => voltar() }, '←') : null,
-    h('h1', {}, titulo),
+    h('div', { class: 'titulo' }, h('h1', {}, titulo), sub ? h('small', {}, sub) : null),
     busca ? h('button', { class: 'btn-icone', 'aria-label': 'Buscar', onclick: busca }, '🔍') : null,
     menu ? h('button', { class: 'btn-icone', 'aria-label': 'Menu', onclick: menu }, '⋮') : null);
 }
@@ -89,8 +89,10 @@ function telaListas() {
   const cartoes = db.listas.map((l) => {
     const todos = l.categorias.flatMap((c) => c.itens);
     const pend = todos.filter((i) => !i.marcado).length;
+    const pct = todos.length ? Math.round(((todos.length - pend) / todos.length) * 100) : 0;
     return h('button', { class: 'cartao-lista', onclick: () => ir(`/lista/${l.id}`) },
-      l.nome, h('small', {}, `${pend} pendente(s) de ${todos.length}`));
+      l.nome, h('small', {}, `${pend} pendente(s) de ${todos.length}`),
+      h('span', { class: 'barra-card' }, h('i', { style: `width:${pct}%` })));
   });
   tela(
     topo('Minhas listas', { menu: menuGeral }),
@@ -132,23 +134,37 @@ let vista = null;
 function telaItens(lista) {
   if (!vista || vista.listaId !== lista.id) vista = { listaId: lista.id, busca: '', modo: 'todos', aberta: false };
 
+  const todos = lista.categorias.flatMap((c) => c.itens);
+  const qtdMarcados = todos.filter((i) => i.marcado).length;
+  const qtdPendentes = todos.length - qtdMarcados;
+
   const corpo = h('div', {});
   const pintaCorpo = () => {
     const termo = semAcento(vista.busca.trim());
+    const filtrando = !!termo || vista.modo !== 'todos';
     const blocos = lista.categorias.map((cat) => {
       const feitos = cat.itens.filter((i) => i.marcado).length;
       const visiveis = cat.itens.filter((i) =>
         (vista.modo === 'todos' || (vista.modo === 'marcados') === i.marcado) &&
         (!termo || semAcento(i.nome).includes(termo)));
+      // com busca ou filtro ativo, só aparecem as categorias que têm item correspondente
+      if (filtrando && !visiveis.length) return null;
       const ordenados = [...visiveis.filter((i) => !i.marcado), ...visiveis.filter((i) => i.marcado)];
-      // o título da categoria aparece sempre, mesmo sem itens visíveis
+      const completa = cat.itens.length > 0 && feitos === cat.itens.length;
       return h('section', {},
-        h('div', { class: 'secao-titulo' },
-          h('span', {}, `${cat.icone ? cat.icone + ' ' : ''}${cat.nome}`),
-          h('span', { class: 'contador' }, `${feitos}/${cat.itens.length}`)),
+        h('div', { class: 'secao-titulo' + (completa ? ' completa' : '') },
+          h('span', { class: 'nome-secao' }, `${cat.icone ? cat.icone + ' ' : ''}${cat.nome}`),
+          h('span', { class: 'contador' }, `${completa ? '✓ ' : ''}${feitos}/${cat.itens.length}`)),
         ordenados.map((item) => linhaItem(lista, item)));
-    });
-    corpo.replaceChildren(...(blocos.length ? blocos : [h('div', { class: 'vazio' }, 'Lista vazia.', h('br'), 'Toque em “+ Adicionar” para cadastrar o primeiro item.')]));
+    }).filter(Boolean);
+
+    let conteudo = blocos;
+    if (!blocos.length) {
+      conteudo = [filtrando
+        ? h('div', { class: 'vazio' }, h('span', { class: 'emoji' }, '🔍'), 'Nenhum item encontrado.', h('br'), 'Tente outro termo ou troque o filtro.')
+        : h('div', { class: 'vazio' }, h('span', { class: 'emoji' }, '🛒'), 'Lista vazia.', h('br'), 'Toque em “+ Adicionar” para cadastrar o primeiro item.')];
+    }
+    corpo.replaceChildren(...conteudo);
   };
 
   const campo = h('input', { type: 'text', id: 'busca', placeholder: 'Buscar item…', autocomplete: 'off', value: vista.busca });
@@ -156,12 +172,13 @@ function telaItens(lista) {
   const barraBusca = h('div', { class: 'barra-busca' }, campo);
   barraBusca.hidden = !vista.aberta;
 
+  const qtds = { todos: todos.length, pendentes: qtdPendentes, marcados: qtdMarcados };
   const botoes = [['todos', 'Todos'], ['pendentes', 'Pendentes'], ['marcados', 'Marcados']].map(([modo, texto]) => {
     const b = h('button', { class: 'filtro' + (vista.modo === modo ? ' ativo' : ''), onclick: () => {
       vista.modo = modo;
       botoes.forEach((x) => x.classList.toggle('ativo', x === b));
       pintaCorpo();
-    } }, texto);
+    } }, texto, h('span', { class: 'qtd' }, String(qtds[modo])));
     return b;
   });
 
@@ -172,11 +189,17 @@ function telaItens(lista) {
     else { vista.busca = ''; campo.value = ''; pintaCorpo(); }
   };
 
+  const pct = todos.length ? Math.round((qtdMarcados / todos.length) * 100) : 0;
   pintaCorpo();
   tela(
-    topo(lista.nome, { voltar: () => ir(''), menu: () => menuLista(lista), busca: alternaBusca }),
-    barraBusca,
-    h('div', { class: 'filtros' }, botoes),
+    h('div', { class: 'cabecalho' },
+      topo(lista.nome, {
+        voltar: () => ir(''), menu: () => menuLista(lista), busca: alternaBusca,
+        sub: todos.length ? `${qtdMarcados} de ${todos.length} comprados` : 'Nenhum item ainda'
+      }),
+      barraBusca,
+      h('div', { class: 'filtros' }, botoes),
+      h('div', { class: 'progresso' }, h('i', { style: `width:${pct}%` }))),
     corpo,
     h('button', { class: 'fab', onclick: () => ir(`/lista/${lista.id}/item/novo`) }, '+ Adicionar'));
 }
@@ -189,8 +212,9 @@ function linhaItem(lista, item) {
     telaItens(lista);
     window.scrollTo(0, y);
   };
+  const matiz = ([...item.nome].reduce((a, c) => a + c.charCodeAt(0), 0) * 7) % 360;
   return h('div', { class: 'item' + (item.marcado ? ' marcado' : '') },
-    h('button', { class: 'miniatura', 'aria-label': 'Detalhes do item', onclick: () => ir(`/lista/${lista.id}/item/${item.id}`) },
+    h('button', { class: 'miniatura' + (item.imagem ? ' com-img' : ''), style: `--h:${matiz}`, 'aria-label': 'Detalhes do item', onclick: () => ir(`/lista/${lista.id}/item/${item.id}`) },
       item.imagem ? h('img', { src: item.imagem, alt: '' }) : (item.nome.trim().charAt(0).toUpperCase() || '•')),
     h('div', { class: 'nome', onclick: alternar }, item.nome),
     h('button', { class: 'marca', 'aria-label': item.marcado ? 'Desmarcar' : 'Marcar', onclick: alternar }));
