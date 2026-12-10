@@ -57,10 +57,11 @@ function folha(opcoes) {
   document.body.append(fundo);
 }
 
-function topo(titulo, { voltar, menu } = {}) {
+function topo(titulo, { voltar, menu, busca } = {}) {
   return h('div', { class: 'topo' },
     voltar ? h('button', { class: 'btn-icone', 'aria-label': 'Voltar', onclick: () => voltar() }, '←') : null,
     h('h1', {}, titulo),
+    busca ? h('button', { class: 'btn-icone', 'aria-label': 'Buscar', onclick: busca }, '🔍') : null,
     menu ? h('button', { class: 'btn-icone', 'aria-label': 'Menu', onclick: menu }, '⋮') : null);
 }
 
@@ -84,6 +85,7 @@ function rotear() {
 
 /* ===== Tela 1: Listas ===== */
 function telaListas() {
+  vista = null;
   const cartoes = db.listas.map((l) => {
     const todos = l.categorias.flatMap((c) => c.itens);
     const pend = todos.filter((i) => !i.marcado).length;
@@ -124,19 +126,58 @@ function telaNovaLista() {
 }
 
 /* ===== Tela 3: Itens da lista ===== */
+// Estado de busca/filtro da tela de itens. Volta ao padrão ao sair da lista (telaListas).
+let vista = null;
+
 function telaItens(lista) {
-  const blocos = lista.categorias.map((cat) => {
-    const feitos = cat.itens.filter((i) => i.marcado).length;
-    const ordenados = [...cat.itens.filter((i) => !i.marcado), ...cat.itens.filter((i) => i.marcado)];
-    return h('section', {},
-      h('div', { class: 'secao-titulo' },
-        h('span', {}, `${cat.icone ? cat.icone + ' ' : ''}${cat.nome}`),
-        h('span', { class: 'contador' }, `${feitos}/${cat.itens.length}`)),
-      ordenados.map((item) => linhaItem(lista, item)));
+  if (!vista || vista.listaId !== lista.id) vista = { listaId: lista.id, busca: '', modo: 'todos', aberta: false };
+
+  const corpo = h('div', {});
+  const pintaCorpo = () => {
+    const termo = semAcento(vista.busca.trim());
+    const blocos = lista.categorias.map((cat) => {
+      const feitos = cat.itens.filter((i) => i.marcado).length;
+      const visiveis = cat.itens.filter((i) =>
+        (vista.modo === 'todos' || (vista.modo === 'marcados') === i.marcado) &&
+        (!termo || semAcento(i.nome).includes(termo)));
+      const ordenados = [...visiveis.filter((i) => !i.marcado), ...visiveis.filter((i) => i.marcado)];
+      // o título da categoria aparece sempre, mesmo sem itens visíveis
+      return h('section', {},
+        h('div', { class: 'secao-titulo' },
+          h('span', {}, `${cat.icone ? cat.icone + ' ' : ''}${cat.nome}`),
+          h('span', { class: 'contador' }, `${feitos}/${cat.itens.length}`)),
+        ordenados.map((item) => linhaItem(lista, item)));
+    });
+    corpo.replaceChildren(...(blocos.length ? blocos : [h('div', { class: 'vazio' }, 'Lista vazia.', h('br'), 'Toque em “+ Adicionar” para cadastrar o primeiro item.')]));
+  };
+
+  const campo = h('input', { type: 'text', id: 'busca', placeholder: 'Buscar item…', autocomplete: 'off', value: vista.busca });
+  campo.addEventListener('input', () => { vista.busca = campo.value; pintaCorpo(); });
+  const barraBusca = h('div', { class: 'barra-busca' }, campo);
+  barraBusca.hidden = !vista.aberta;
+
+  const botoes = [['todos', 'Todos'], ['pendentes', 'Pendentes'], ['marcados', 'Marcados']].map(([modo, texto]) => {
+    const b = h('button', { class: 'filtro' + (vista.modo === modo ? ' ativo' : ''), onclick: () => {
+      vista.modo = modo;
+      botoes.forEach((x) => x.classList.toggle('ativo', x === b));
+      pintaCorpo();
+    } }, texto);
+    return b;
   });
+
+  const alternaBusca = () => {
+    vista.aberta = !vista.aberta;
+    barraBusca.hidden = !vista.aberta;
+    if (vista.aberta) campo.focus();
+    else { vista.busca = ''; campo.value = ''; pintaCorpo(); }
+  };
+
+  pintaCorpo();
   tela(
-    topo(lista.nome, { voltar: () => ir(''), menu: () => menuLista(lista) }),
-    blocos.length ? blocos : h('div', { class: 'vazio' }, 'Lista vazia.', h('br'), 'Toque em “+ Adicionar” para cadastrar o primeiro item.'),
+    topo(lista.nome, { voltar: () => ir(''), menu: () => menuLista(lista), busca: alternaBusca }),
+    barraBusca,
+    h('div', { class: 'filtros' }, botoes),
+    corpo,
     h('button', { class: 'fab', onclick: () => ir(`/lista/${lista.id}/item/novo`) }, '+ Adicionar'));
 }
 
@@ -197,14 +238,63 @@ function telaItem(lista, itemId) {
   const det = h('textarea', { id: 'det' }, item ? item.detalhes : '');
   const previa = h('div', { class: 'previa' });
   const arq = h('input', { type: 'file', accept: 'image/*', hidden: true });
+  const btnRemover = h('button', { class: 'btn', type: 'button', onclick: () => { imagem = ''; limpaEscolha(); pintaPrevia(); } }, 'Remover');
 
-  const pintaPrevia = () => previa.replaceChildren(imagem ? h('img', { src: imagem, alt: '' }) : '🖼');
+  const pintaPrevia = () => {
+    previa.replaceChildren(imagem ? h('img', { src: imagem, alt: '' }) : '🖼');
+    btnRemover.hidden = !imagem;
+  };
   pintaPrevia();
   arq.addEventListener('change', async () => {
     if (!arq.files[0]) return;
-    try { imagem = await reduzirImagem(arq.files[0]); pintaPrevia(); }
+    try { imagem = await reduzirImagem(arq.files[0]); limpaEscolha(); pintaPrevia(); }
     catch (e) { aviso('Não consegui ler essa imagem.'); }
   });
+
+  // --- sugestão de ícones ---
+  const statusSug = h('div', { class: 'status-sug' });
+  const sugestoes = h('div', { class: 'sugestoes' });
+  const campoBusca = h('input', { type: 'text', id: 'busca-icone', placeholder: 'Buscar outro ícone (pode ser em inglês)', autocomplete: 'off' });
+  let escolhido = '', imagemAntes = imagem, tokenBusca = 0, timer = null;
+
+  const marcaEscolhido = () => [...sugestoes.children].forEach((b) => b.classList.toggle('ativa', b.getAttribute('data-id') === escolhido));
+  function limpaEscolha() { escolhido = ''; marcaEscolhido(); }
+
+  async function escolher(id) {
+    if (escolhido === id) {            // toque de novo: desfaz e volta à imagem anterior
+      imagem = imagemAntes; limpaEscolha(); pintaPrevia(); return;
+    }
+    try {
+      const dados = await baixarIcone(id);
+      if (!escolhido) imagemAntes = imagem;
+      imagem = dados; escolhido = id; pintaPrevia(); marcaEscolhido();
+    } catch (e) { aviso('Sem conexão para baixar o ícone.'); }
+  }
+
+  async function sugerir(texto) {
+    const token = ++tokenBusca;
+    const consultas = consultasIcone(texto);
+    if (!consultas.length) { sugestoes.replaceChildren(); statusSug.textContent = ''; return; }
+    statusSug.textContent = 'Buscando ícones…';
+    try {
+      const respostas = await Promise.all(consultas.map(buscarIcones));
+      if (token !== tokenBusca) return;     // chegou resposta de uma busca antiga
+      const ids = [...new Set(respostas.flat())].slice(0, 12);
+      statusSug.textContent = ids.length ? 'Toque para escolher o ícone:' : 'Nenhuma sugestão. Tente outro termo (pode ser em inglês).';
+      sugestoes.replaceChildren(...ids.map((id) =>
+        h('button', { class: 'sug' + (id === escolhido ? ' ativa' : ''), type: 'button', 'data-id': id, 'aria-label': id.split(':')[1], onclick: () => escolher(id) },
+          h('img', { src: urlIcone(id), alt: '' }))));
+    } catch (e) {
+      if (token !== tokenBusca) return;
+      sugestoes.replaceChildren();
+      statusSug.textContent = 'Sem conexão para buscar ícones.';
+    }
+  }
+
+  const agenda = (texto) => { clearTimeout(timer); timer = setTimeout(() => sugerir(texto), 500); };
+  campoBusca.addEventListener('input', () => agenda(campoBusca.value));
+  // busca automática só ao cadastrar item novo, e só se não houver busca manual em andamento
+  desc.addEventListener('input', () => { if (!item && !campoBusca.value.trim()) agenda(desc.value); });
 
   const gravar = () => {
     const nome = desc.value.trim();
@@ -247,15 +337,84 @@ function telaItem(lista, itemId) {
         h('label', { for: 'cat' }, 'Categoria'), selCat,
         h('label', { for: 'nova-cat' }, 'Nova Categoria'), novaCat,
         h('label', { for: 'desc' }, 'Descrição'), desc,
+        statusSug, sugestoes, campoBusca,
         h('label', { for: 'det' }, 'Detalhes'), det,
         h('label', {}, 'Ícone / imagem'),
         h('div', { class: 'imagem-area' }, previa,
           h('button', { class: 'btn', type: 'button', onclick: () => arq.click() }, 'Escolher imagem'),
-          imagem ? h('button', { class: 'btn', type: 'button', onclick: () => { imagem = ''; pintaPrevia(); } }, 'Remover') : null),
+          btnRemover),
         arq),
       h('div', { class: 'acoes' },
         h('button', { class: 'btn primario', onclick: gravar }, item ? 'Salvar alterações' : 'Salvar Item'),
         item ? h('button', { class: 'btn perigo', onclick: excluir }, 'Excluir') : null)));
+}
+
+/* ===== Sugestão de ícones (Iconify, coleção Noto: emojis coloridos) ===== */
+const ICONES_API = 'https://api.iconify.design';
+
+// português (sem acento, minúsculas) -> termo de busca em inglês
+const DICIONARIO = {
+  'refrigerante': 'cup with straw', 'energetico': 'bottle', 'suco': 'beverage box', 'agua': 'potable water', 'cerveja': 'beer', 'vinho': 'wine',
+  'cafe': 'hot beverage', 'filtro': 'hot beverage', 'cha': 'teacup', 'leite': 'milk', 'leite coco': 'coconut', 'coco': 'coconut', 'iogurte': 'milk',
+  'achocolatado': 'chocolate', 'chocolate': 'chocolate', 'biscoito': 'cookie', 'bolacha': 'cookie', 'chiclete': 'candy', 'bala': 'candy', 'doce': 'candy',
+  'pacoca': 'peanuts', 'amendoim': 'peanuts', 'gelatina': 'custard', 'bolo': 'cake', 'torta': 'cake',
+  'arroz': 'rice', 'feijao': 'beans', 'sal': 'salt', 'tempero': 'salt', 'oregano': 'herb', 'macarrao': 'spaghetti', 'massa': 'spaghetti', 'lasanha': 'spaghetti',
+  'miojo': 'steaming bowl', 'granola': 'bowl with spoon', 'cereal': 'bowl with spoon', 'molho': 'tomato', 'ketchup': 'tomato', 'maionese': 'jar',
+  'vinagre': 'jar', 'pote': 'jar', 'oleo': 'oil', 'azeite': 'olive', 'azeitona': 'olive', 'farinha': 'sheaf of rice', 'fermento': 'sheaf of rice', 'trigo': 'sheaf of rice',
+  'milho': 'corn', 'canjica': 'corn', 'ervilha': 'pea', 'pipoca': 'popcorn', 'salgadinho': 'french fries',
+  'queijo': 'cheese', 'requeijao': 'cheese', 'manteiga': 'butter', 'presunto': 'cut of meat', 'ovo': 'egg', 'pao': 'bread', 'torrada': 'bread',
+  'carne': 'meat', 'bacon': 'bacon', 'frango': 'chicken', 'linguica': 'hot dog', 'calabresa': 'hot dog', 'salsicha': 'hot dog',
+  'peixe': 'fish', 'pescado': 'fish', 'sardinha': 'fish', 'hamburguer': 'hamburger', 'nuggets': 'poultry leg', 'pizza': 'pizza', 'sorvete': 'ice cream', 'polpa': 'ice cream',
+  'alface': 'leafy green', 'repolho': 'leafy green', 'couve': 'leafy green', 'batata': 'potato', 'cebola': 'onion', 'alho': 'garlic', 'cenoura': 'carrot',
+  'pimentao': 'bell pepper', 'tomate': 'tomato', 'chuchu': 'cucumber', 'abobrinha': 'cucumber',
+  'banana': 'banana', 'maca': 'apple', 'mamao': 'mango', 'laranja': 'tangerine', 'caqui': 'tangerine', 'limao': 'lemon', 'melao': 'melon', 'melancia': 'watermelon',
+  'uva': 'grapes', 'morango': 'strawberry',
+  'shampoo': 'lotion', 'condicionador': 'lotion', 'desodorante': 'lotion', 'perfume': 'lotion', 'sabonete': 'soap', 'sabao': 'soap', 'detergente': 'soap', 'desinfetante': 'soap',
+  'escova': 'toothbrush', 'dente': 'tooth', 'dental': 'tooth', 'barbeador': 'razor', 'barbear': 'razor', 'fralda': 'baby',
+  'higienico': 'roll of paper', 'papel': 'roll of paper', 'guardanapo': 'roll of paper', 'esponja': 'sponge', 'vassoura': 'broom', 'balde': 'bucket',
+  'lixo': 'wastebasket', 'lixeira': 'wastebasket', 'inseticida': 'mosquito', 'amaciante': 'shirt', 'vanish': 'shirt', 'chinelo': 'sandal',
+  'lampada': 'light bulb', 'pilha': 'battery', 'vela': 'candle', 'copo': 'cup', 'colher': 'spoon', 'canudo': 'straw', 'saco': 'shopping bag', 'sacola': 'shopping bag',
+  'dipirona': 'pill', 'remedio': 'pill', 'curativo': 'adhesive bandage', 'soro': 'syringe'
+};
+
+function semAcento(t) {
+  return String(t).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+}
+
+// Termos de busca para um texto: traduz palavras conhecidas (em ordem de aparição);
+// sem nenhuma tradução, usa o próprio texto (serve para quem digita em inglês).
+function consultasIcone(texto) {
+  const limpo = semAcento(texto).replace(/[^a-z0-9]+/g, ' ').trim();
+  if (!limpo) return [];
+  const junto = ` ${limpo} `;
+  const achados = [];
+  for (const chave of Object.keys(DICIONARIO)) {
+    for (const suf of [' ', 's ', 'es ']) {
+      const pos = junto.indexOf(` ${chave}${suf}`);
+      if (pos >= 0) { achados.push({ pos, tam: chave.length, termo: DICIONARIO[chave] }); break; }
+    }
+  }
+  achados.sort((a, b) => a.pos - b.pos || b.tam - a.tam);
+  const termos = [...new Set(achados.map((a) => a.termo))].slice(0, 3);
+  return termos.length ? termos : [limpo.slice(0, 40)];
+}
+
+function urlIcone(id) {
+  const [prefixo, nome] = id.split(':');
+  return `${ICONES_API}/${prefixo}/${nome}.svg`;
+}
+
+async function buscarIcones(termo) {
+  const r = await fetch(`${ICONES_API}/search?query=${encodeURIComponent(termo)}&prefixes=noto&limit=8`);
+  if (!r.ok) throw new Error('busca');
+  return (await r.json()).icons || [];
+}
+
+// Baixa o SVG e devolve como data URL, para ficar guardado no item e funcionar offline.
+async function baixarIcone(id) {
+  const r = await fetch(urlIcone(id));
+  if (!r.ok) throw new Error('download');
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(await r.text());
 }
 
 // Reduz a imagem para caber no armazenamento do navegador.
